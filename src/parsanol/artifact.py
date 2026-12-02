@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 from . import _ffi
 from .bindings import Bindings, canonical
@@ -76,6 +75,8 @@ class PargArtifact:
     @classmethod
     def from_path(cls, path: str | Path, *, library_path: str | Path | None = None,
                   native_context: _ffi.NativeContext | None = None) -> "PargArtifact":
+        from pathlib import Path
+
         return cls(Path(path).read_text(encoding="utf-8"), library_path=library_path,
                    native_context=native_context)
 

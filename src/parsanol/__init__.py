@@ -26,15 +26,23 @@ from ._ffi import (
     mask_available,
 )
 
-try:
-    # The installed distribution's version is authoritative: pyproject is
-    # the single source, and a hardcoded literal here went stale (0.1.1
-    # reported by 0.1.2 wheels, ruby#369's packaging twin).
-    from importlib.metadata import PackageNotFoundError, version
+def __getattr__(name: str):
+    # `__version__` resolves lazily (PEP 562). The installed
+    # distribution's version stays authoritative (pyproject is the single
+    # source; a hardcoded literal went stale in 0.1.2, ruby#369's packaging
+    # twin) — but resolving it at import cost every cold start the whole
+    # importlib.metadata machinery plus a distribution scan across
+    # site-packages (~28 ms of the 42 ms load leg, 2026-12-03). Only a
+    # caller that reads it pays.
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
 
-    __version__ = version("parsanol")
-except PackageNotFoundError:  # running from a source checkout
-    __version__ = "0.0.0.dev0"
+        try:
+            return version("parsanol")
+        except PackageNotFoundError:  # running from a source checkout
+            return "0.0.0.dev0"
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "Bindings",

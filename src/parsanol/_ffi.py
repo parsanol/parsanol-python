@@ -12,7 +12,6 @@ from __future__ import annotations
 import ctypes
 import json
 import os
-from pathlib import Path
 
 _LIB_NAMES = (
     "libparsanol.dylib",
@@ -37,6 +36,10 @@ class NativeResourceError(ParsanolError):
 
 
 def _candidate_paths(library_path: str | Path | None = None) -> list[str]:
+    # Deferred: pathlib (with importlib.util) cost ~3 ms of every cold
+    # import, paid only when the library actually loads.
+    from pathlib import Path
+
     if library_path is not None:
         return [str(library_path)]
     candidates: list[str] = []
@@ -56,6 +59,7 @@ _version: str | None = None
 
 
 def _load_library(library_path: str | Path | None = None) -> tuple[ctypes.CDLL, str]:
+
     """Load and bind one library without changing the default context."""
 
     errors: list[str] = []
