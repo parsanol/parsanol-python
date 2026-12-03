@@ -36,6 +36,25 @@ def test_import_pulls_neither_dataclasses_nor_openssl():
     assert imported_after('pass') == []
 
 
+def test_the_artifact_load_leg_never_loads_openssl():
+    # The mirror's digest is CPython's builtin sha256 (`_sha2`/`_sha256`),
+    # the backend hashlib itself falls back to without OpenSSL: the load
+    # leg verifies without loading the OpenSSL backend (+1.6-2.1 MB).
+    modules = imported_after(f'parsanol.PargArtifact(open({str(FIXTURE)!r}).read())')
+    assert 'dataclasses' not in modules
+    assert 'inspect' not in modules
+    assert 'hashlib' not in modules
+
+
+def test_the_builtin_digest_is_sha256():
+    import hashlib
+
+    from parsanol.canonical import _sha256_hex
+
+    for data in (b'', b'abc', 'k\0é中\n'.encode('utf-8'), bytes(range(256)) * 40):
+        assert _sha256_hex(data) == hashlib.sha256(data).hexdigest()
+
+
 def test_testrun_resolves_lazily_and_stays_a_dataclass():
     run = parsanol.TestRun
     assert dataclasses.is_dataclass(run)
