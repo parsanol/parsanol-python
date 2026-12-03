@@ -4,7 +4,7 @@ Loads checksummed parsanol-tree/v2 artifacts and parses through the parsanol
 C ABI (the same engine the Ruby, Rust, wasm, and TypeScript runtimes use).
 """
 
-from .artifact import ParseFailed, PargArtifact, TestRun, apply_bindings
+from .artifact import ParseFailed, PargArtifact, apply_bindings
 from .bindings import Bindings, BindingsError, canonical as canonical_value, collect_captures
 from .bindings_artifact import (
     BINDING_TARGETS,
@@ -41,6 +41,15 @@ def __getattr__(name: str):
             return version("parsanol")
         except PackageNotFoundError:  # running from a source checkout
             return "0.0.0.dev0"
+    if name == "TestRun":
+        # Resolves lazily (PEP 562), the same reason as `__version__`: the
+        # class is a dataclass, and importing `dataclasses` (+inspect) at
+        # package import cost +2.3 MB RSS on every load leg for a class
+        # only `PargArtifact.run_tests` builds. Only a caller that names
+        # it pays.
+        from .test_run import TestRun
+
+        return TestRun
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

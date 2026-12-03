@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 
 from . import _ffi
 from .bindings import Bindings, canonical
 from .canonical import normalize_edition, verify_checksum
+
+
+def __getattr__(name: str):
+    # `TestRun` lives in its own module: importing it here would import
+    # `dataclasses` (and through it `inspect`) on every package import —
+    # +2.3 MB RSS on the load leg, for a class only `run_tests` builds.
+    # Resolves lazily (PEP 562), like the package's `__version__`.
+    if name == "TestRun":
+        from .test_run import TestRun
+        return TestRun
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def apply_bindings(artifact: "PargArtifact", entry: str, shape) -> dict:
@@ -26,24 +36,13 @@ class ParseFailed(Exception):
         super().__init__(f"Failed to match at offset {offset}: expected {what}")
 
 
-@dataclass
-class TestRun:
-    """Result of replaying an artifact's embedded tests."""
-
-    total: int
-    failures: list[str]
-    skipped: list[str]
-
-    @property
-    def ok(self) -> bool:
-        return not self.failures
-
-
 class PargArtifact:
     """A loaded parsanol-tree/v2 artifact.
 
     Load verifies the sha256 checksum over the canonicalized envelope and
-    fails loudly on mismatch — never silently mis-parses.
+    fails loudly on mismatch — never silently mis-parses. The check is the
+    Python mirror (`canonical.verify_checksum`): construction loads no
+    engine (the library loads at the first parse).
     """
 
     def __init__(self, envelope_text: str, *, library_path: str | Path | None = None,
@@ -199,6 +198,8 @@ class PargArtifact:
         (bindings layer) / shape (whole-tree layer) — the same five the
         Ruby and Rust runners evaluate.
         """
+        from .test_run import TestRun
+
         name, _resolved = self._entry(entry)
         failures: list[str] = []
         skipped: list[str] = []
