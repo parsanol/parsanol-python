@@ -118,13 +118,28 @@ def canonical_from_json_text(text: str):
     return json.loads(text)
 
 
+def _sha256_hex(data: bytes) -> str:
+    """sha256 over `data` as lowercase hex, from CPython's builtin digest
+    -- the backend `hashlib` itself falls back to when OpenSSL is absent
+    (`_sha2` since 3.11, `_sha256` before). `hashlib` prefers `_hashlib`,
+    which loads the OpenSSL backend: +1.6-2.1 MB RSS on a load leg that
+    hashes 9 KB (2026-12-03). Where the builtin modules are absent (other
+    Python implementations) `hashlib` answers."""
+    try:
+        import _sha2 as builtin  # CPython >= 3.11
+    except ImportError:
+        try:
+            import _sha256 as builtin  # CPython <= 3.10
+        except ImportError:
+            import hashlib
+
+            return hashlib.sha256(data).hexdigest()
+    return builtin.sha256(data).hexdigest()
+
+
 def checksum_hex(payload) -> str:
     """`sha256:<hex>` over the canonical form of `payload`."""
-    # Deferred: `hashlib` loads the OpenSSL backend (+2.1 MB RSS); a
-    # caller that only imports the package does not pay for this mirror.
-    import hashlib
-
-    digest = hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+    digest = _sha256_hex(canonical_json(payload).encode("utf-8"))
     return f"sha256:{digest}"
 
 
