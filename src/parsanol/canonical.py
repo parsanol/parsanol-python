@@ -10,7 +10,6 @@ characters, raw UTF-8 otherwise, and floats rendered with the B6 float form
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 
@@ -121,6 +120,10 @@ def canonical_from_json_text(text: str):
 
 def checksum_hex(payload) -> str:
     """`sha256:<hex>` over the canonical form of `payload`."""
+    # Deferred: `hashlib` loads the OpenSSL backend (+2.1 MB RSS); a
+    # caller that only imports the package does not pay for this mirror.
+    import hashlib
+
     digest = hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
 
