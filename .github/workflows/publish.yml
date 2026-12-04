@@ -60,14 +60,23 @@ jobs:
           python-version: '3.12'
       - name: Install the PUBLISHED release from PyPI
         shell: bash
-        # The CDN can lag the upload by a few seconds; retry, do not fail
-        # on the first 404.
+        # The CDN can lag the upload by minutes, and an unpinned --upgrade
+        # SUCCEEDS on the stale version: the 1.5.44.0 publish (run
+        # 47345659673) installed 1.5.43.0 on two auditors and the version
+        # step failed twice. Pin the expected version, so pip fails until
+        # that release is visible, and retry.
         run: |
-          for attempt in $(seq 1 12); do
-            python3 -m pip install --upgrade --no-cache-dir parsanol pytest && break
-            echo "attempt $attempt: not visible yet; retrying"
+          want="$(python3 - <<'PY'
+          import pathlib, re
+          print(re.search(r'^version = "([^"]+)"', pathlib.Path("pyproject.toml").read_text(), re.M).group(1))
+          PY
+          )"
+          for attempt in $(seq 1 40); do
+            if python3 -m pip install --upgrade --no-cache-dir "parsanol==$want" pytest; then break; fi
+            echo "attempt $attempt: parsanol $want not visible yet; retrying"
             sleep 15
           done
+          python3 -m pip show parsanol | grep -i '^Version'
       - name: The installed version is this commit's version
         shell: bash
         run: |
