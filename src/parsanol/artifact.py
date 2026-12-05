@@ -58,6 +58,10 @@ class PargArtifact:
             )
         self.edition_level = level
         self.envelope = envelope
+        # The per-entry grammar wire, serialized on first use. The
+        # envelope is read-only from here on: a caller that edits it
+        # constructs a new artifact.
+        self._grammar_wire: dict[str, str] = {}
         entries = envelope.get("entries") or {}
         default = envelope.get("default_entry")
         if default is None and entries:
@@ -111,11 +115,23 @@ class PargArtifact:
         return name, entries[name]
 
     def _grammar_json(self, entry: str | None) -> str:
-        _, resolved = self._entry(entry)
+        """The entry's portable grammar wire, serialized once per entry.
+
+        Every parse used to re-serialize it: on a 76 KB grammar that
+        `json.dumps` was the whole call (14 ms of a 14 ms parse, with
+        the FFI crossing at 1.2 us). The wire is only a transport
+        encoding, so the cached text is the same string every time.
+        """
+        name, resolved = self._entry(entry)
+        cached = self._grammar_wire.get(name)
+        if cached is not None:
+            return cached
         grammar = resolved.get("grammar")
         if grammar is None:
             raise KeyError(f"entry {entry!r} has no portable grammar")
-        return json.dumps(grammar, separators=(",", ":"), sort_keys=True)
+        wire = json.dumps(grammar, separators=(",", ":"), sort_keys=True)
+        self._grammar_wire[name] = wire
+        return wire
 
     # -- parsing -----------------------------------------------------------
 

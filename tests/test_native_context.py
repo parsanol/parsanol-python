@@ -117,3 +117,14 @@ def test_recovery_uses_the_artifact_context(contexts, monkeypatch):
         assert result['ok'] is False
         assert result['error']['offset'] == 8
         assert result['resyncs'][0]['skipped'] == '@@junk@@;'
+
+
+def test_the_grammar_wire_is_serialized_once_per_entry():
+    """Every parse used to re-serialize the entry's grammar; on a 76 KB
+    grammar that json.dumps was the whole call."""
+    artifact = PargArtifact(FIXTURE.read_text())
+    name = artifact.entry_names()[0]
+    first = artifact._grammar_json(name)
+    assert artifact._grammar_json(name) is first
+    _, entry = artifact._entry(name)
+    assert first == json.dumps(entry['grammar'], separators=(',', ':'), sort_keys=True)
