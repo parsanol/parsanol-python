@@ -10,6 +10,7 @@ failure), `parsanol_parg_error` returns the failure wire as JSON, and
 from __future__ import annotations
 
 import ctypes
+import threading
 import json
 import os
 
@@ -92,6 +93,18 @@ def _load_library(library_path: str | Path | None = None) -> tuple[ctypes.CDLL, 
             ctypes.c_char_p,
         ]
         lib.parsanol_parg_parse_recovering.restype = ctypes.c_void_p
+    # parsanol >= 1.5.45: the prepared-grammar ABI (decode and analyze a
+    # grammar once, parse many inputs through the handle). Optional so an
+    # older cdylib still loads; those keep the per-call grammar-wire path.
+    if hasattr(lib, "parsanol_parg_grammar_prepare"):
+        lib.parsanol_parg_grammar_prepare.argtypes = [ctypes.c_char_p]
+        lib.parsanol_parg_grammar_prepare.restype = ctypes.c_void_p
+        lib.parsanol_parg_parse_prepared.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        lib.parsanol_parg_parse_prepared.restype = ctypes.c_void_p
+        lib.parsanol_parg_error_prepared.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        lib.parsanol_parg_error_prepared.restype = ctypes.c_void_p
+        lib.parsanol_parg_grammar_free.argtypes = [ctypes.c_void_p]
+        lib.parsanol_parg_grammar_free.restype = None
     # STATIC string — must never be freed (restype c_char_p copies it).
     lib.parsanol_version.argtypes = []
     lib.parsanol_version.restype = ctypes.c_char_p
@@ -114,6 +127,8 @@ class NativeContext:
         self.library_path = library_path
         self._lib: ctypes.CDLL | None = None
         self._version: str | None = None
+        self._grammar_handles: dict[str, int] = {}
+        self._handle_lock = threading.Lock()
 
     def load(self) -> ctypes.CDLL:
         if self._lib is None:
@@ -124,6 +139,44 @@ class NativeContext:
         self.load()
         assert self._version is not None
         return self._version
+
+    def grammar_handle(self, grammar_json: str) -> int | None:
+        """The engine's decoded-and-analyzed form of one grammar wire.
+
+        Prepared once per grammar and reused by every later parse, so the
+        engine stops decoding the same grammar on each call. None when
+        this library predates the ABI or refuses the text; callers then
+        take the grammar-wire path.
+        """
+        lib = self.load()
+        if not hasattr(lib, "parsanol_parg_grammar_prepare"):
+            return None
+        handle = self._grammar_handles.get(grammar_json)
+        if handle is not None:
+            return handle
+        with self._handle_lock:
+            handle = self._grammar_handles.get(grammar_json)
+            if handle is None:
+                pointer = lib.parsanol_parg_grammar_prepare(grammar_json.encode("utf-8"))
+                if not pointer:
+                    return None
+                handle = int(pointer)
+                self._grammar_handles[grammar_json] = handle
+        return handle
+
+    def close(self) -> None:
+        """Release the prepared grammars. Safe to call more than once."""
+        with self._handle_lock:
+            handles, self._grammar_handles = self._grammar_handles, {}
+        if handles and self._lib is not None:
+            for handle in handles.values():
+                self._lib.parsanol_parg_grammar_free(ctypes.c_void_p(handle))
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # interpreter shutdown may have torn the library down
+            pass
 
     def parse_shaped(self, grammar_json: str, input_text: str):
         return parse_shaped(grammar_json, input_text, context=self)
@@ -194,12 +247,44 @@ def _take_owned(pointer: int | None, *, context: NativeContext | None = None):
         lib.parsanol_parg_free(ctypes.c_void_p(pointer))
 
 
+_grammar_handles: dict[str, int] = {}
+_grammar_lock = threading.Lock()
+
+
+def _prepared_grammar(grammar_json: str, lib: ctypes.CDLL, *,
+                      context: NativeContext | None) -> int | None:
+    """The handle for one grammar wire, prepared on first use.
+
+    None on a library without the prepared-grammar ABI or when the engine
+    refuses the text: the caller then takes the grammar-wire path.
+    """
+    if context is not None:
+        return context.grammar_handle(grammar_json)
+    handle = _grammar_handles.get(grammar_json)
+    if handle is not None:
+        return handle
+    with _grammar_lock:
+        handle = _grammar_handles.get(grammar_json)
+        if handle is None:
+            if not hasattr(lib, "parsanol_parg_grammar_prepare"):
+                return None
+            pointer = lib.parsanol_parg_grammar_prepare(grammar_json.encode("utf-8"))
+            if not pointer:
+                return None
+            handle = int(pointer)
+            _grammar_handles[grammar_json] = handle
+    return handle
+
+
 def parse_shaped(grammar_json: str, input_text: str, *, context: NativeContext | None = None) -> dict | list | str | None:
     """Shaped (parsanol-shape) tree as Python objects; None on rejection."""
     lib = context.load() if context is not None else load()
-    pointer = lib.parsanol_parg_parse(
-        grammar_json.encode("utf-8"), input_text.encode("utf-8")
-    )
+    encoded_input = input_text.encode("utf-8")
+    handle = _prepared_grammar(grammar_json, lib, context=context)
+    if handle is not None:
+        pointer = lib.parsanol_parg_parse_prepared(ctypes.c_void_p(handle), encoded_input)
+    else:
+        pointer = lib.parsanol_parg_parse(grammar_json.encode("utf-8"), encoded_input)
     if not pointer:
         return None
     return json.loads(_take_owned(pointer, context=context))
@@ -236,9 +321,12 @@ def parse_with_compatibility(envelope_json: str, entry: str, input_text: str,
 def failure_wire(grammar_json: str, input_text: str, *, context: NativeContext | None = None) -> dict:
     """The failure wire (offset, expected, ...) for a rejected input."""
     lib = context.load() if context is not None else load()
-    pointer = lib.parsanol_parg_error(
-        grammar_json.encode("utf-8"), input_text.encode("utf-8")
-    )
+    encoded_input = input_text.encode("utf-8")
+    handle = _prepared_grammar(grammar_json, lib, context=context)
+    if handle is not None:
+        pointer = lib.parsanol_parg_error_prepared(ctypes.c_void_p(handle), encoded_input)
+    else:
+        pointer = lib.parsanol_parg_error(grammar_json.encode("utf-8"), encoded_input)
     if not pointer:
         raise ParsanolError(_last_error(context=context) or "failure wire unavailable")
     result = json.loads(_take_owned(pointer, context=context))

@@ -128,3 +128,39 @@ def test_the_grammar_wire_is_serialized_once_per_entry():
     assert artifact._grammar_json(name) is first
     _, entry = artifact._entry(name)
     assert first == json.dumps(entry['grammar'], separators=(',', ':'), sort_keys=True)
+
+
+ALT_GRAMMAR = ('{"root":0,"atoms":[{"Alternative":{"atoms":[1,2]}},'
+               '{"Str":{"pattern":"ab"}},{"Str":{"pattern":"cd"}}]}')
+
+
+def test_a_prepared_grammar_parses_like_the_grammar_wire(contexts):
+    """The runtime prepares a grammar once and parses through the handle;
+    every result is the grammar-wire result (parsanol-rs: the prepared
+    ABI runs the same parse, only the decode and analysis move out of the
+    call). A library without the ABI keeps the grammar-wire path."""
+    for context in contexts:
+        lib = context.load()
+        handle = context.grammar_handle(ALT_GRAMMAR)
+        if not hasattr(lib, 'parsanol_parg_grammar_prepare'):
+            assert handle is None
+            continue
+        assert handle is not None
+        assert context.grammar_handle(ALT_GRAMMAR) == handle, 'one handle per grammar'
+
+        def one_shot(text):
+            pointer = lib.parsanol_parg_parse(ALT_GRAMMAR.encode(), text.encode())
+            return None if not pointer else json.loads(_ffi._take_owned(pointer, context=context))
+
+        for text in ('ab', 'cd', 'ax', ''):
+            assert _ffi.parse_shaped(ALT_GRAMMAR, text, context=context) == one_shot(text), text
+
+        pointer = lib.parsanol_parg_error(ALT_GRAMMAR.encode(), b'ax')
+        wire_one_shot = json.loads(_ffi._take_owned(pointer, context=context))
+        assert _ffi.failure_wire(ALT_GRAMMAR, 'ax', context=context) == wire_one_shot
+
+        # A freed handle is re-prepared on the next use, and close is idempotent.
+        context.close()
+        context.close()
+        assert context.grammar_handle(ALT_GRAMMAR) is not None
+        context.close()
