@@ -45,6 +45,50 @@ run = artifact.run_tests()                               # embedded tests replay
 On rejection, `parse` raises `ParseFailed` carrying the engine's failure
 wire (`offset`, ranked positions, expected set).
 
+### Packed artifacts (format v2, engine >= 1.7.0)
+
+The JSON artifact is the source of truth. The engine can also carry the
+same artifact as bytes: one sha256 over the file, and a load that decodes
+only the small envelope -- an entry's grammar decodes at that entry's
+first parse. On the largest real artifact (364 KB) the load drops from
+4.44 ms to 0.32 ms; every read is the JSON load's.
+
+```python
+from parsanol import PargArtifact
+
+# Produce: the engine verifies the JSON artifact with its own JSON load,
+# then packs it. Deterministic -- the same artifact, the same bytes.
+data = PargArtifact.pack(open("demo.artifact.json").read())
+
+# Load from bytes: the engine verifies the digest over them.
+artifact = PargArtifact.from_bytes(data)
+assert artifact.is_packed
+
+# Or let the file decide: from_path loads whichever format it is.
+artifact = PargArtifact.from_path("demo.artifact.pack")   # or .json
+```
+
+- Only an artifact that passed the engine's JSON verification is ever
+  packed, so a packed file's provenance is its JSON's; the canonical
+  checksum rides inside (`artifact.checksum`).
+- `parse` and `parse_wire` go through the entry's prepared grammar, decoded
+  once. `export`, `generate`, `parse_with_compatibility` and
+  `parse_recovering` take the whole artifact: on a packed load they
+  materialize the whole envelope once, on first use.
+- `artifact.to_bytes()` answers the bytes a packed load came from; a JSON
+  load packs the text it was loaded from (a sealed artifact is verified
+  against its exact bytes, so it is the original text that packs).
+- `artifact.close()` releases the native handles early (`__del__` does it
+  too); the data stays readable, a further parse names the closed state.
+- A packed file requires edition 2 -- the engine's own load rule. The
+  Python mirror still reads edition-1 JSON artifacts; those cannot pack
+  (`PargArtifact.pack` reports the engine's refusal).
+- An older engine (before 1.7.0) keeps every JSON path; `_ffi.packed_available()`
+  says whether the loaded library carries the packed ABI.
+
+The format, the C ABI and the measurement:
+[parsanol-rs: docs/PACKED-ARTIFACTS.md](https://github.com/parsanol/parsanol-rs/blob/main/docs/PACKED-ARTIFACTS.md).
+
 ## Releases
 
 parsanol is one product on **four runtimes**: **rs** (crates.io +
@@ -60,6 +104,7 @@ incomplete.
 |---|---|
 | Artifact load + sha256 verification | **works** — the canonical-form port is byte-exact against the reference compiler (all 39 corpus checksums verify) |
 | Native parse (shaped tree, slice wire) | **works** |
+| Packed artifacts (format v2): `pack`, `from_bytes`, `from_path` on either format | **works** (engine >= 1.7.0) |
 | Failure wire | **works** |
 | Embedded tests: accept / reject / capture | **works** — all 155 corpus cases replay with zero failures |
 | Embedded tests: example / shape | **works** — the bindings/flattening port landed ([ticket 0003](docs/tickets/0003-bindings-and-flattening.md)) |
