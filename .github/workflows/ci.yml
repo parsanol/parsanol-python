@@ -18,19 +18,22 @@ jobs:
         python: ['3.9', '3.12']
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Build the C-ABI cdylib
-        run: cargo build -p parsanol-ffi --release
-        working-directory: parsanol-rs
+      # The engine the wheels ship: the commit pinned in
+      # parsanol-rs-version.txt, vendored by the wheel builds' own script.
+      # The matrix used to build the parsanol-rs submodule as checked
+      # out, which had stayed on v1.5.20 while the package rode the 1.6.0
+      # engine -- tests/version_scheme.py compares the package's version
+      # with the engine it loads and refused the gap.
+      - name: Vendor the pinned engine
+        run: bash scripts/vendor_engine.sh
       - name: Install
         run: python3 -m pip install -e . pytest
       - name: Test
         run: python3 -m pytest tests -q
         env:
-          PARSANOL_CDYLIB: ${{ github.workspace }}/parsanol-rs/target/release/libparsanol${{ matrix.os == 'macos-15' && '.dylib' || '.so' }}
-          PARSANOL_CORPUS_DIR: ${{ github.workspace }}/parsanol-rs/corpus/conformance
+          PARSANOL_CDYLIB: ${{ github.workspace }}/src/parsanol/lib/libparsanol${{ matrix.os == 'macos-15' && '.dylib' || '.so' }}
+          PARSANOL_CORPUS_DIR: ${{ github.workspace }}/tmp/engine/corpus/conformance
