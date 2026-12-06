@@ -105,6 +105,26 @@ def _load_library(library_path: str | Path | None = None) -> tuple[ctypes.CDLL, 
         lib.parsanol_parg_error_prepared.restype = ctypes.c_void_p
         lib.parsanol_parg_grammar_free.argtypes = [ctypes.c_void_p]
         lib.parsanol_parg_grammar_free.restype = None
+    # parsanol >= 1.7.0: the packed artifact (format v2) -- load a
+    # verified artifact from bytes, prepare its entries into the handles
+    # above, read its envelope, and pack a verified JSON artifact.
+    # Optional so an older cdylib still loads; `packed_available()`
+    # reports it instead.
+    if hasattr(lib, "parsanol_parg_artifact_load"):
+        lib.parsanol_parg_artifact_load.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        lib.parsanol_parg_artifact_load.restype = ctypes.c_void_p
+        lib.parsanol_parg_artifact_free.argtypes = [ctypes.c_void_p]
+        lib.parsanol_parg_artifact_free.restype = None
+        lib.parsanol_parg_artifact_prepare.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        lib.parsanol_parg_artifact_prepare.restype = ctypes.c_void_p
+        lib.parsanol_parg_artifact_small_envelope_json.argtypes = [ctypes.c_void_p]
+        lib.parsanol_parg_artifact_small_envelope_json.restype = ctypes.c_void_p
+        lib.parsanol_parg_artifact_envelope_json.argtypes = [ctypes.c_void_p]
+        lib.parsanol_parg_artifact_envelope_json.restype = ctypes.c_void_p
+        lib.parsanol_parg_pack.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
+        lib.parsanol_parg_pack.restype = ctypes.c_void_p
+        lib.parsanol_parg_pack_free.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.parsanol_parg_pack_free.restype = None
     # STATIC string — must never be freed (restype c_char_p copies it).
     lib.parsanol_version.argtypes = []
     lib.parsanol_version.restype = ctypes.c_char_p
@@ -199,6 +219,35 @@ class NativeContext:
     def generate_grammar(self, artifact_json: str, variant: str, model_json: str) -> str:
         return generate_grammar(artifact_json, variant, model_json, context=self)
 
+    # -- the packed artifact (format v2, parsanol >= 1.7.0) ---------------
+
+    def packed_available(self) -> bool:
+        return packed_available(context=self)
+
+    def load_packed(self, data: bytes) -> int:
+        return load_packed(data, context=self)
+
+    def packed_artifact_free(self, handle: int) -> None:
+        packed_artifact_free(handle, context=self)
+
+    def packed_entry_handle(self, artifact: int, entry: str) -> int:
+        return packed_entry_handle(artifact, entry, context=self)
+
+    def packed_entry_free(self, handle: int) -> None:
+        packed_entry_free(handle, context=self)
+
+    def packed_envelope_json(self, artifact: int, *, whole: bool = False) -> str:
+        return packed_envelope_json(artifact, whole=whole, context=self)
+
+    def pack_artifact(self, envelope_text: str) -> bytes:
+        return pack_artifact(envelope_text, context=self)
+
+    def parse_shaped_prepared(self, handle: int, input_text: str):
+        return parse_shaped_prepared(handle, input_text, context=self)
+
+    def failure_wire_prepared(self, handle: int, input_text: str) -> dict:
+        return failure_wire_prepared(handle, input_text, context=self)
+
     def mask_available(self) -> bool:
         return mask_available(context=self)
 
@@ -279,12 +328,10 @@ def _prepared_grammar(grammar_json: str, lib: ctypes.CDLL, *,
 def parse_shaped(grammar_json: str, input_text: str, *, context: NativeContext | None = None) -> dict | list | str | None:
     """Shaped (parsanol-shape) tree as Python objects; None on rejection."""
     lib = context.load() if context is not None else load()
-    encoded_input = input_text.encode("utf-8")
     handle = _prepared_grammar(grammar_json, lib, context=context)
     if handle is not None:
-        pointer = lib.parsanol_parg_parse_prepared(ctypes.c_void_p(handle), encoded_input)
-    else:
-        pointer = lib.parsanol_parg_parse(grammar_json.encode("utf-8"), encoded_input)
+        return parse_shaped_prepared(handle, input_text, context=context)
+    pointer = lib.parsanol_parg_parse(grammar_json.encode("utf-8"), input_text.encode("utf-8"))
     if not pointer:
         return None
     return json.loads(_take_owned(pointer, context=context))
@@ -321,16 +368,122 @@ def parse_with_compatibility(envelope_json: str, entry: str, input_text: str,
 def failure_wire(grammar_json: str, input_text: str, *, context: NativeContext | None = None) -> dict:
     """The failure wire (offset, expected, ...) for a rejected input."""
     lib = context.load() if context is not None else load()
-    encoded_input = input_text.encode("utf-8")
     handle = _prepared_grammar(grammar_json, lib, context=context)
     if handle is not None:
-        pointer = lib.parsanol_parg_error_prepared(ctypes.c_void_p(handle), encoded_input)
-    else:
-        pointer = lib.parsanol_parg_error(grammar_json.encode("utf-8"), encoded_input)
+        return failure_wire_prepared(handle, input_text, context=context)
+    pointer = lib.parsanol_parg_error(grammar_json.encode("utf-8"), input_text.encode("utf-8"))
     if not pointer:
         raise ParsanolError(_last_error(context=context) or "failure wire unavailable")
     result = json.loads(_take_owned(pointer, context=context))
     return result if isinstance(result, dict) else {}
+
+
+def parse_shaped_prepared(handle: int, input_text: str, *, context: NativeContext | None = None):
+    """`parse_shaped` through a prepared-grammar handle the CALLER owns
+    (`packed_entry_handle`, or `parsanol_parg_grammar_prepare`): the
+    tree as Python objects, None on rejection."""
+    lib = context.load() if context is not None else load()
+    pointer = lib.parsanol_parg_parse_prepared(ctypes.c_void_p(handle), input_text.encode("utf-8"))
+    if not pointer:
+        return None
+    return json.loads(_take_owned(pointer, context=context))
+
+
+def failure_wire_prepared(handle: int, input_text: str, *, context: NativeContext | None = None) -> dict:
+    """The failure wire (offset, expected, ...) through a prepared-grammar
+    handle the caller owns."""
+    lib = context.load() if context is not None else load()
+    pointer = lib.parsanol_parg_error_prepared(ctypes.c_void_p(handle), input_text.encode("utf-8"))
+    if not pointer:
+        raise ParsanolError(_last_error(context=context) or "failure wire unavailable")
+    result = json.loads(_take_owned(pointer, context=context))
+    return result if isinstance(result, dict) else {}
+
+
+# The packed artifact (format v2): the file opens with these bytes.
+PACKED_MAGIC = b"PARGBIN1"
+
+
+def packed_available(*, context: NativeContext | None = None) -> bool:
+    """Whether the loaded cdylib carries the packed-artifact ABI (>= 1.7.0)."""
+    return hasattr(context.load() if context is not None else load(), "parsanol_parg_artifact_load")
+
+
+def _require_packed(lib: ctypes.CDLL) -> None:
+    if not hasattr(lib, "parsanol_parg_artifact_load"):
+        raise ParsanolError(
+            "native engine does not carry the packed-artifact ABI (parsanol >= 1.7.0)"
+        )
+
+
+def load_packed(data: bytes, *, context: NativeContext | None = None) -> int:
+    """Load a packed artifact: the engine verifies one sha256 over the
+    bytes and the envelope checks, and decodes only the small envelope.
+    Returns the owned artifact handle -- `packed_artifact_free` releases
+    it. Raises ParsanolError on a refused file (the digest, the format,
+    the envelope checks)."""
+    lib = context.load() if context is not None else load()
+    _require_packed(lib)
+    buffer = bytes(data)
+    pointer = lib.parsanol_parg_artifact_load(buffer, len(buffer))
+    if not pointer:
+        raise ParsanolError(
+            _last_error(context=context) or "packed artifact refused with no error text"
+        )
+    return int(pointer)
+
+
+def packed_artifact_free(handle: int, *, context: NativeContext | None = None) -> None:
+    """Release an artifact handle from `load_packed`, exactly once."""
+    lib = context.load() if context is not None else load()
+    lib.parsanol_parg_artifact_free(ctypes.c_void_p(handle))
+
+
+def packed_entry_handle(artifact: int, entry: str, *, context: NativeContext | None = None) -> int:
+    """An entry of a loaded packed artifact as a prepared-grammar handle;
+    the entry's grammar decodes here, once. `packed_entry_free` releases it."""
+    lib = context.load() if context is not None else load()
+    pointer = lib.parsanol_parg_artifact_prepare(ctypes.c_void_p(artifact), entry.encode("utf-8"))
+    if not pointer:
+        raise ParsanolError(
+            _last_error(context=context) or f"packed entry {entry!r} refused with no error text"
+        )
+    return int(pointer)
+
+
+def packed_entry_free(handle: int, *, context: NativeContext | None = None) -> None:
+    """Release a handle from `packed_entry_handle`, exactly once."""
+    lib = context.load() if context is not None else load()
+    lib.parsanol_parg_grammar_free(ctypes.c_void_p(handle))
+
+
+def packed_envelope_json(artifact: int, *, whole: bool = False,
+                         context: NativeContext | None = None) -> str:
+    """The loaded packed artifact's envelope as JSON text: without the
+    entry grammar bodies (`whole=False`), or the whole tree -- on a
+    packed artifact every body decodes for it."""
+    lib = context.load() if context is not None else load()
+    read = (lib.parsanol_parg_artifact_envelope_json if whole
+            else lib.parsanol_parg_artifact_small_envelope_json)
+    return _take_owned(read(ctypes.c_void_p(artifact)), context=context)
+
+
+def pack_artifact(envelope_text: str, *, context: NativeContext | None = None) -> bytes:
+    """Verify a JSON artifact with the engine's own JSON load, then pack
+    it (format v2). Deterministic: the same artifact packs to the same
+    bytes. Raises ParsanolError when the JSON artifact does not verify."""
+    lib = context.load() if context is not None else load()
+    _require_packed(lib)
+    length = ctypes.c_size_t(0)
+    pointer = lib.parsanol_parg_pack(envelope_text.encode("utf-8"), ctypes.byref(length))
+    if not pointer:
+        raise ParsanolError(
+            _last_error(context=context) or "packing refused with no error text"
+        )
+    try:
+        return ctypes.string_at(pointer, length.value)
+    finally:
+        lib.parsanol_parg_pack_free(ctypes.c_void_p(pointer), length.value)
 
 
 def recovery_available(*, context: NativeContext | None = None) -> bool:

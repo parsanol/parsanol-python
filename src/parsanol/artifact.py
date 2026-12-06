@@ -37,12 +37,20 @@ class ParseFailed(Exception):
 
 
 class PargArtifact:
-    """A loaded parsanol-tree/v2 artifact.
+    """A loaded parsanol-tree/v2 artifact: the JSON text, or the same
+    artifact packed (format v2, `from_bytes`).
 
-    Load verifies the sha256 checksum over the canonicalized envelope and
-    fails loudly on mismatch — never silently mis-parses. The check is the
-    Python mirror (`canonical.verify_checksum`): construction loads no
-    engine (the library loads at the first parse).
+    A JSON load verifies the sha256 checksum over the canonicalized
+    envelope and fails loudly on mismatch — never silently mis-parses.
+    The check is the Python mirror (`canonical.verify_checksum`): that
+    construction loads no engine (the library loads at the first parse).
+
+    A packed load hands the bytes to the engine (>= 1.7.0), which
+    verifies one sha256 over them — only an artifact that passed its JSON
+    verification is ever packed — and decodes only the small envelope; an
+    entry's grammar decodes at that entry's first parse. Every other
+    read is the same on both: the same envelope members, the same trees,
+    the same bindings and embedded tests.
     """
 
     def __init__(self, envelope_text: str, *, library_path: str | Path | None = None,
@@ -50,6 +58,20 @@ class PargArtifact:
         self.envelope_text = envelope_text
         envelope = json.loads(envelope_text)
         verify_checksum(envelope)
+        context = self._resolve_context(library_path, native_context)
+        self._adopt(envelope, context)
+
+    @staticmethod
+    def _resolve_context(library_path: str | Path | None,
+                         native_context: _ffi.NativeContext | None):
+        if library_path is not None and native_context is not None:
+            raise ValueError("pass library_path or native_context, not both")
+        if native_context is not None and not isinstance(native_context, _ffi.NativeContext):
+            raise TypeError("native_context must be a NativeContext")
+        return (native_context if native_context is not None else
+                _ffi.NativeContext(library_path) if library_path is not None else _ffi)
+
+    def _adopt(self, envelope: dict, context, *, packed_handle: int | None = None) -> None:
         level = normalize_edition(envelope.get("edition"))
         if level is None:
             raise ValueError(
@@ -67,21 +89,131 @@ class PargArtifact:
         if default is None and entries:
             default = sorted(entries)[0]
         self.default_entry: str | None = default
-        if library_path is not None and native_context is not None:
-            raise ValueError("pass library_path or native_context, not both")
-        if native_context is not None and not isinstance(native_context, _ffi.NativeContext):
-            raise TypeError("native_context must be a NativeContext")
-        self.native_context = (native_context if native_context is not None else
-                               _ffi.NativeContext(library_path) if library_path is not None else None)
-        self._native = self.native_context if self.native_context is not None else _ffi
+        self.native_context = None if context is _ffi else context
+        self._native = context
+        # A packed artifact (format v2): the engine holds the verified
+        # bytes; an entry's grammar decodes into a handle on first parse.
+        self._packed = packed_handle is not None
+        self._packed_handle = packed_handle
+        self._packed_entries: dict[str, int] = {}
+        self._packed_source: bytes | None = None
+
+    def _require_open(self) -> None:
+        if self._packed_handle is None:
+            raise _ffi.ParsanolError(
+                "packed artifact closed: its native handles were released (close())"
+            )
+
+    @classmethod
+    def from_bytes(cls, data: bytes, *, library_path: str | Path | None = None,
+                   native_context: _ffi.NativeContext | None = None) -> "PargArtifact":
+        """Load a PACKED artifact (format v2; engine >= 1.7.0).
+
+        The engine verifies one sha256 over `data` and the envelope
+        checks, and decodes only the small envelope; the result reads
+        exactly like the JSON load of the artifact it was packed from.
+        `PargArtifact.pack` produces the bytes. Construction loads the
+        engine. Raises ValueError when the data does not open with the
+        packed magic, ParsanolError when the engine refuses the file.
+        """
+        if not bytes(data[:len(_ffi.PACKED_MAGIC)]).startswith(_ffi.PACKED_MAGIC):
+            raise ValueError(
+                "not a packed artifact: the data does not open with the PARGBIN1 magic "
+                "(JSON text loads through PargArtifact(text) or from_path)"
+            )
+        context = cls._resolve_context(library_path, native_context)
+        handle = context.load_packed(bytes(data))
+        try:
+            envelope = json.loads(context.packed_envelope_json(handle))
+            artifact = cls.__new__(cls)
+            artifact.envelope_text = None
+            artifact._adopt(envelope, context, packed_handle=handle)
+            artifact._packed_source = bytes(data)
+        except Exception:
+            context.packed_artifact_free(handle)
+            raise
+        return artifact
 
     @classmethod
     def from_path(cls, path: str | Path, *, library_path: str | Path | None = None,
                   native_context: _ffi.NativeContext | None = None) -> "PargArtifact":
+        """Load `<path>`: a packed artifact (it opens with the PARGBIN1
+        magic) loads from its bytes; anything else is JSON text."""
         from pathlib import Path
 
-        return cls(Path(path).read_text(encoding="utf-8"), library_path=library_path,
+        data = Path(path).read_bytes()
+        if data.startswith(_ffi.PACKED_MAGIC):
+            return cls.from_bytes(data, library_path=library_path,
+                                  native_context=native_context)
+        return cls(data.decode("utf-8"), library_path=library_path,
                    native_context=native_context)
+
+    @classmethod
+    def pack(cls, envelope_text: str, *, library_path: str | Path | None = None,
+             native_context: _ffi.NativeContext | None = None) -> bytes:
+        """Verify a JSON artifact with the engine's own JSON load, then
+        pack it (format v2). Deterministic: the same artifact packs to
+        the same bytes. Requires engine >= 1.7.0 (`packed_available`)."""
+        return cls._resolve_context(library_path, native_context).pack_artifact(envelope_text)
+
+    @property
+    def is_packed(self) -> bool:
+        """Whether this artifact was loaded from packed bytes."""
+        return self._packed
+
+    def to_bytes(self) -> bytes:
+        """This verified artifact as packed bytes (format v2).
+
+        A packed load answers with the bytes it came from (packing is
+        deterministic). A JSON load packs the text it was loaded from:
+        a SEALED artifact is verified against its exact bytes, so a
+        re-serialization of its tree would not verify -- the original
+        text is what packs.
+        """
+        if self._packed_source is not None:
+            return self._packed_source
+        return self._native.pack_artifact(self.envelope_text)
+
+    def close(self) -> None:
+        """Release a packed artifact's native handles (no-op on a JSON
+        load). Safe to call more than once."""
+        handle, self._packed_handle = self._packed_handle, None
+        entries, self._packed_entries = self._packed_entries, {}
+        if handle is None:
+            return
+        native = self._native
+        for prepared in entries.values():
+            native.packed_entry_free(prepared)
+        native.packed_artifact_free(handle)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # interpreter shutdown may have torn the library down
+            pass
+
+    def _envelope_text(self) -> str:
+        """The whole envelope as JSON text. A packed artifact materializes
+        it once, here (export, generation and the compatibility and
+        recovery one-shots take the whole artifact)."""
+        if self.envelope_text is None:
+            self._require_open()
+            self.envelope_text = self._native.packed_envelope_json(self._packed_handle, whole=True)
+            # From here the envelope is the whole tree, exactly as a JSON
+            # load holds it.
+            self.envelope = json.loads(self.envelope_text)
+        return self.envelope_text
+
+    def _prepared_entry(self, entry: str | None) -> int:
+        """A packed artifact's entry as a prepared-grammar handle: the
+        entry's grammar decodes on the first parse that names it."""
+        self._require_open()
+        name, _ = self._entry(entry)
+        handle = self._packed_entries.get(name)
+        if handle is None:
+            handle = self._native.packed_entry_handle(self._packed_handle, name)
+            self._packed_entries[name] = handle
+        return handle
 
     # -- structure ---------------------------------------------------------
 
@@ -122,6 +254,8 @@ class PargArtifact:
         the FFI crossing at 1.2 us). The wire is only a transport
         encoding, so the cached text is the same string every time.
         """
+        if self.is_packed:
+            self._envelope_text()  # the bodies live outside the small envelope
         name, resolved = self._entry(entry)
         cached = self._grammar_wire.get(name)
         if cached is not None:
@@ -137,6 +271,12 @@ class PargArtifact:
 
     def parse(self, input_text: str, entry: str | None = None):
         """Shaped tree (Python objects) or raises ParseFailed."""
+        if self.is_packed:
+            handle = self._prepared_entry(entry)
+            shaped = self._native.parse_shaped_prepared(handle, input_text)
+            if shaped is None:
+                raise ParseFailed(self._native.failure_wire_prepared(handle, input_text))
+            return shaped
         grammar_json = self._grammar_json(entry)
         shaped = self._native.parse_shaped(grammar_json, input_text)
         if shaped is None:
@@ -152,7 +292,7 @@ class PargArtifact:
         """
         resolved, _ = self._entry(entry)
         result = self._native.parse_with_compatibility(
-            self.envelope_text, resolved, input_text, compatibility)
+            self._envelope_text(), resolved, input_text, compatibility)
         if not result["ok"]:
             if result["error"].get("category") in ("recursion_limit", "call_depth_limit"):
                 raise _ffi.NativeResourceError(result["error"])
@@ -161,6 +301,8 @@ class PargArtifact:
 
     def parse_wire(self, input_text: str, entry: str | None = None) -> dict:
         """The failure wire for a rejected input (no exception)."""
+        if self.is_packed:
+            return self._native.failure_wire_prepared(self._prepared_entry(entry), input_text)
         return self._native.failure_wire(self._grammar_json(entry), input_text)
 
     def recovery_supported(self) -> bool:
@@ -174,7 +316,7 @@ class PargArtifact:
         returns, declared resync spans included. The envelope is
         checksum-verified engine-side. Requires parsanol >= 0.18.19."""
         self._entry(entry)  # entry validation before the FFI call
-        return self._native.parse_recovering(self.envelope_text, entry, input_text)
+        return self._native.parse_recovering(self._envelope_text(), entry, input_text)
 
     # -- constrained-decoding export ------------------------------------------
 
@@ -190,7 +332,7 @@ class PargArtifact:
         the construct. Requires parsanol >= 0.20.16 (check
         export_available()).
         """
-        return _ffi.export_grammar(self.envelope_text, target, recovery)
+        return _ffi.export_grammar(self._envelope_text(), target, recovery)
 
     # -- generation (rs#459 slice 2) -----------------------------------------
 
@@ -203,7 +345,7 @@ class PargArtifact:
         lowering — the Python runtime inherits it through the C ABI.
         Requires parsanol >= 0.20.19 (check generate_available()).
         """
-        return _ffi.generate_grammar(self.envelope_text, variant, json.dumps(bound))
+        return _ffi.generate_grammar(self._envelope_text(), variant, json.dumps(bound))
 
     # -- embedded tests ------------------------------------------------------
 
