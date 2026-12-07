@@ -65,7 +65,7 @@ artifact = PargArtifact.from_bytes(data)
 assert artifact.is_packed
 
 # Or let the file decide: from_path loads whichever format it is.
-artifact = PargArtifact.from_path("demo.artifact.pack")   # or .json
+artifact = PargArtifact.from_path("demo.artifact.pargc")   # or .json
 ```
 
 - Only an artifact that passed the engine's JSON verification is ever
