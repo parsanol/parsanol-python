@@ -78,10 +78,10 @@ def test_from_path_loads_whichever_format_the_file_is(tmp_path: Path):
     source = FIXTURES[0].parent / 'constrain_isbn.json'
     text = source.read_text(encoding='utf-8')
     (tmp_path / 'a.json').write_text(text, encoding='utf-8')
-    (tmp_path / 'a.pack').write_bytes(PargArtifact.pack(text))
+    (tmp_path / 'a.pargc').write_bytes(PargArtifact.pack(text))
     reference = load_json(source)
     as_json = PargArtifact.from_path(tmp_path / 'a.json')
-    as_packed = PargArtifact.from_path(tmp_path / 'a.pack')
+    as_packed = PargArtifact.from_path(tmp_path / 'a.pargc')
     assert not as_json.is_packed and as_packed.is_packed
     assert_same_reads(reference, as_packed)
 
