@@ -43,10 +43,14 @@ class PargArtifact:
     """A loaded parsanol-tree/v2 artifact: the JSON text, or the same
     artifact packed (format v2, `from_bytes`).
 
-    A JSON load verifies the sha256 checksum over the canonicalized
-    envelope and fails loudly on mismatch — never silently mis-parses.
-    The check is the Python mirror (`canonical.verify_checksum`): that
-    construction loads no engine (the library loads at the first parse).
+    A JSON load verifies the sha256 checksum and fails loudly on
+    mismatch — never silently mis-parses. By default (`verify="auto"`)
+    the ENGINE verifies when it is reachable: `pack` runs the engine's
+    own JSON load in a few milliseconds, where the pure-Python canonical
+    mirror costs tens. When no engine is reachable — or the engine
+    refuses an artifact the mirror reads — the mirror
+    (`canonical.verify_checksum`) verifies; `verify="mirror"` keeps the
+    construction engine-free.
 
     A packed load hands the bytes to the engine (>= 1.7.0), which
     verifies one sha256 over them — only an artifact that passed its JSON
@@ -57,12 +61,39 @@ class PargArtifact:
     """
 
     def __init__(self, envelope_text: str, *, library_path: str | Path | None = None,
-                 native_context: _ffi.NativeContext | None = None):
+                 native_context: _ffi.NativeContext | None = None,
+                 verify: str = "auto"):
         self._text = envelope_text
         envelope = json.loads(envelope_text)
-        verify_checksum(envelope)
+        if not self._engine_verified(envelope_text, library_path, native_context, verify):
+            verify_checksum(envelope)
         context = self._resolve_context(library_path, native_context)
         self._adopt(envelope, context)
+
+    @staticmethod
+    def _engine_verified(envelope_text: str, library_path: str | Path | None,
+                         native_context: _ffi.NativeContext | None, verify: str) -> bool:
+        """Verify a JSON artifact through the engine when one is reachable.
+
+        `pack` runs the engine's own JSON load -- every tier, byte or
+        canonical -- in a few milliseconds, where the pure-Python
+        canonical walk costs tens on a real artifact. Returns False when
+        verification must fall back to the Python mirror: `verify` asks
+        for it, no engine is reachable, or the engine refused an
+        artifact the mirror reads (an edition this runtime still loads,
+        for one). A tampered artifact raises either way: the fallback is
+        the mirror walk, which rejects it.
+        """
+        if verify == "mirror":
+            return False
+        if verify != "auto":
+            raise ValueError("verify must be 'auto' or 'mirror'")
+        try:
+            PargArtifact.pack(envelope_text, library_path=library_path,
+                              native_context=native_context)
+            return True
+        except Exception:  # no engine, or an artifact the engine refuses
+            return False
 
     @staticmethod
     def _resolve_context(library_path: str | Path | None,
