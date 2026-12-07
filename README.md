@@ -95,6 +95,14 @@ artifact = PargArtifact.from_path("demo.artifact.pargc")   # or .json
   count -- the bake writes both at once). A stale sibling is skipped: a
   JSON re-baked without packing keeps loading as JSON, and so does a
   sibling that does not open with the packed magic.
+- A JSON load verifies through the engine when it is reachable:
+  `PargArtifact.pack` is the engine's own JSON load, and it runs in a
+  fraction of the pure-Python canonical walk (tens of milliseconds
+  become a few). `verify="mirror"` keeps the construction engine-free;
+  so does an engine that is absent or refuses the artifact -- the
+  mirror walk then verifies (and raises on a genuine mismatch), so a
+  load accepts exactly what it accepted before. Edition-1 artifacts,
+  which the engine refuses, keep loading through the mirror.
 - An older engine (before 1.7.0) keeps every JSON path; `_ffi.packed_available()`
   says whether the loaded library carries the packed ABI.
 

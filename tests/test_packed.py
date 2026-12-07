@@ -100,6 +100,34 @@ def test_a_tampered_byte_refuses_at_load():
         PargArtifact.from_bytes(bytes(bytes_))
 
 
+def test_a_json_load_verifies_through_the_engine_and_matches_the_mirror():
+    text = FIXTURES[0].read_text(encoding='utf-8')
+    auto = PargArtifact(text)
+    mirror = PargArtifact(text, verify='mirror')
+    assert auto.envelope == mirror.envelope
+    assert auto.small_envelope == mirror.small_envelope
+    with pytest.raises(ValueError, match='verify'):
+        PargArtifact(text, verify='junk')
+
+
+def test_a_tampered_json_refuses_under_both_verify_modes():
+    text = (FIXTURES[0].parent / 'constrain_isbn.json').read_text(encoding='utf-8')
+    damaged = text.replace('sha256:', 'sha256:0', 1)
+    with pytest.raises(ValueError, match='checksum'):
+        PargArtifact(damaged)
+    with pytest.raises(ValueError, match='checksum'):
+        PargArtifact(damaged, verify='mirror')
+
+
+def test_an_edition_1_artifact_loads_when_the_engine_refuses_it():
+    """The engine's load refuses edition 1, so `verify='auto'` falls back
+    to the mirror -- which is exactly what keeps edition-1 fixtures
+    loading in a runtime that has the engine."""
+    text = (Path(__file__).parent / 'fixtures' / 'editions' / 'base.json').read_text(encoding='utf-8')
+    assert PargArtifact(text, verify='mirror').edition == 1
+    assert PargArtifact(text).edition == 1
+
+
 def test_an_edition_1_artifact_cannot_be_packed():
     """The Python mirror still loads edition 1; the engine's own load --
     which every packing runs first -- does not. The boundary is the
