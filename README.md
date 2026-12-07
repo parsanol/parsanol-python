@@ -50,8 +50,12 @@ wire (`offset`, ranked positions, expected set).
 The JSON artifact is the source of truth. The engine can also carry the
 same artifact as bytes: one sha256 over the file, and a load that decodes
 only the small envelope -- an entry's grammar decodes at that entry's
-first parse. On the largest real artifact (364 KB) the load drops from
-4.44 ms to 0.32 ms; every read is the JSON load's.
+first parse. On the largest real artifact (364 KB) the engine's load drops
+from 4.44 ms to 0.32 ms; every read is the JSON load's. The gain is larger
+in Python, because a JSON load spends nearly all of its time in the Python
+canonical verification: on that artifact (process CPU, one development
+host) the load drops from 49.7 ms to 0.89 ms, and the load plus a first
+parse from 53.0 ms to 6.9 ms.
 
 ```python
 from parsanol import PargArtifact
@@ -72,9 +76,12 @@ artifact = PargArtifact.from_path("demo.artifact.pargc")   # or .json
   packed, so a packed file's provenance is its JSON's; the canonical
   checksum rides inside (`artifact.checksum`).
 - `parse` and `parse_wire` go through the entry's prepared grammar, decoded
-  once. `export`, `generate`, `parse_with_compatibility` and
-  `parse_recovering` take the whole artifact: on a packed load they
-  materialize the whole envelope once, on first use.
+  once. `artifact.envelope` is the whole tree, exactly the JSON load's: on a
+  packed load it assembles once, on its first read. `artifact.small_envelope`
+  is the view a load decodes (no grammar bodies); the accessors -- `entry_names`,
+  `checksum`, `edition`, `run_tests`, the bindings -- read that view and never
+  assemble the tree. `export`, `generate`, `parse_with_compatibility` and
+  `parse_recovering` take the whole artifact.
 - `artifact.to_bytes()` answers the bytes a packed load came from; a JSON
   load packs the text it was loaded from (a sealed artifact is verified
   against its exact bytes, so it is the original text that packs).
