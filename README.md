@@ -90,6 +90,11 @@ artifact = PargArtifact.from_path("demo.artifact.pargc")   # or .json
 - A packed file requires edition 2 -- the engine's own load rule. The
   Python mirror still reads edition-1 JSON artifacts; those cannot pack
   (`PargArtifact.pack` reports the engine's refusal).
+- `PargArtifact.from_path("<stem>.json")` prefers the `<stem>.pargc`
+  beside it when it exists and is not older than the JSON (equal mtimes
+  count -- the bake writes both at once). A stale sibling is skipped: a
+  JSON re-baked without packing keeps loading as JSON, and so does a
+  sibling that does not open with the packed magic.
 - An older engine (before 1.7.0) keeps every JSON path; `_ffi.packed_available()`
   says whether the loaded library carries the packed ABI.
 

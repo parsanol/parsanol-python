@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from . import _ffi
 from .bindings import Bindings, canonical
@@ -146,13 +147,24 @@ class PargArtifact:
     def from_path(cls, path: str | Path, *, library_path: str | Path | None = None,
                   native_context: _ffi.NativeContext | None = None) -> "PargArtifact":
         """Load `<path>`: a packed artifact (it opens with the PARGBIN1
-        magic) loads from its bytes; anything else is JSON text."""
-        from pathlib import Path
-
-        data = Path(path).read_bytes()
+        magic) loads from its bytes; anything else is JSON text. When
+        `<path>` is a `.json` and a `<stem>.pargc` sits beside it that is
+        not older than the JSON, the packed file is what loads: a packed
+        load is a fraction of the JSON load's cost. A stale sibling -- a
+        JSON re-baked without packing -- is skipped, and so is a sibling
+        that does not open with the packed magic."""
+        source = Path(path)
+        data = source.read_bytes()
         if data.startswith(_ffi.PACKED_MAGIC):
             return cls.from_bytes(data, library_path=library_path,
                                   native_context=native_context)
+        if source.suffix.lower() == ".json":
+            sibling = source.with_suffix(".pargc")
+            if sibling.is_file() and sibling.stat().st_mtime >= source.stat().st_mtime:
+                packed = sibling.read_bytes()
+                if packed.startswith(_ffi.PACKED_MAGIC):
+                    return cls.from_bytes(packed, library_path=library_path,
+                                          native_context=native_context)
         return cls(data.decode("utf-8"), library_path=library_path,
                    native_context=native_context)
 
