@@ -5,6 +5,8 @@ read identical to the JSON load's."""
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -81,10 +83,14 @@ def test_from_path_loads_whichever_format_the_file_is(tmp_path: Path):
     (tmp_path / 'a.json').write_text(text, encoding='utf-8')
     (tmp_path / 'a.pargc').write_bytes(PargArtifact.pack(text))
     reference = load_json(source)
-    as_json = PargArtifact.from_path(tmp_path / 'a.json')
+    # the sibling is not older than the JSON: it is what the JSON path loads
+    as_json_path = PargArtifact.from_path(tmp_path / 'a.json')
     as_packed = PargArtifact.from_path(tmp_path / 'a.pargc')
-    assert not as_json.is_packed and as_packed.is_packed
+    assert as_json_path.is_packed and as_packed.is_packed
     assert_same_reads(reference, as_packed)
+    # without the sibling the same path loads the JSON
+    (tmp_path / 'a.pargc').unlink()
+    assert not PargArtifact.from_path(tmp_path / 'a.json').is_packed
 
 
 def test_a_tampered_byte_refuses_at_load():
@@ -137,6 +143,27 @@ def test_the_whole_envelope_materializes_once_and_equals_the_json_tree():
     assert packed.small_envelope is not packed.envelope
     # A JSON load has one envelope, and it is both views.
     assert reference.small_envelope is reference.envelope
+
+
+def test_a_json_path_prefers_its_packed_sibling_when_it_is_not_older(tmp_path):
+    reference = load_json(FIXTURES[0])
+    text = reference.envelope_text
+    packed = PargArtifact.pack(text)
+    json_path = tmp_path / 'demo.artifact.json'
+    packed_path = json_path.with_suffix('.pargc')
+    json_path.write_text(text, encoding='utf-8')
+    packed_path.write_bytes(packed)
+    now = time.time()
+    os.utime(json_path, (now, now))
+    os.utime(packed_path, (now, now))
+    assert PargArtifact.from_path(json_path).is_packed
+    # a JSON re-baked after the pack outranks the stale sibling
+    os.utime(json_path, (now + 60, now + 60))
+    assert not PargArtifact.from_path(json_path).is_packed
+    # a sibling without the packed magic is ignored
+    packed_path.write_text(text, encoding='utf-8')
+    os.utime(packed_path, (now, now))
+    assert not PargArtifact.from_path(json_path).is_packed
 
 
 def test_an_unknown_entry_is_refused_before_the_engine():
