@@ -22,7 +22,9 @@ def __getattr__(name: str):
 
 def apply_bindings(artifact: "PargArtifact", entry: str, shape) -> dict:
     """Apply an entry's bindings to a shaped tree (the `example` layer)."""
-    return Bindings(artifact.envelope, entry).apply(shape)
+    # The bindings read the envelope's data members, all of them in the
+    # small envelope: a packed load stays lazy here.
+    return Bindings(artifact.small_envelope, entry).apply(shape)
 
 
 class ParseFailed(Exception):
@@ -55,7 +57,7 @@ class PargArtifact:
 
     def __init__(self, envelope_text: str, *, library_path: str | Path | None = None,
                  native_context: _ffi.NativeContext | None = None):
-        self.envelope_text = envelope_text
+        self._text = envelope_text
         envelope = json.loads(envelope_text)
         verify_checksum(envelope)
         context = self._resolve_context(library_path, native_context)
@@ -79,10 +81,14 @@ class PargArtifact:
                 f"{envelope.get('edition')!r}"
             )
         self.edition_level = level
-        self.envelope = envelope
-        # The per-entry grammar wire, serialized on first use. The
-        # envelope is read-only from here on: a caller that edits it
+        # The tree a load decodes: the whole envelope of a JSON load, the
+        # small one of a packed load (the grammar bodies stay in the
+        # file's blocks until a whole-envelope read assembles the tree).
+        # The envelope is read-only from here on: a caller that edits it
         # constructs a new artifact.
+        self._envelope = envelope
+        self._whole: dict | None = None
+        # The per-entry grammar wire, serialized on first use.
         self._grammar_wire: dict[str, str] = {}
         entries = envelope.get("entries") or {}
         default = envelope.get("default_entry")
@@ -112,6 +118,8 @@ class PargArtifact:
         The engine verifies one sha256 over `data` and the envelope
         checks, and decodes only the small envelope; the result reads
         exactly like the JSON load of the artifact it was packed from.
+        `envelope` is the whole tree -- it assembles once, on its first
+        read -- and `small_envelope` is the view that never assembles it.
         `PargArtifact.pack` produces the bytes. Construction loads the
         engine. Raises ValueError when the data does not open with the
         packed magic, ParsanolError when the engine refuses the file.
@@ -126,7 +134,7 @@ class PargArtifact:
         try:
             envelope = json.loads(context.packed_envelope_json(handle))
             artifact = cls.__new__(cls)
-            artifact.envelope_text = None
+            artifact._text = None
             artifact._adopt(envelope, context, packed_handle=handle)
             artifact._packed_source = bytes(data)
         except Exception:
@@ -160,6 +168,29 @@ class PargArtifact:
     def is_packed(self) -> bool:
         """Whether this artifact was loaded from packed bytes."""
         return self._packed
+
+    @property
+    def envelope(self) -> dict:
+        """The whole envelope, exactly as a JSON load holds it. On a
+        packed load it assembles once, here: the first read pays the
+        grammar bodies' decode. `small_envelope` never does, and the
+        accessors read that view."""
+        if self._packed:
+            self._envelope_text()
+            return self._whole
+        return self._envelope
+
+    @property
+    def small_envelope(self) -> dict:
+        """The envelope a load decodes: without the grammar bodies on a
+        packed load, the whole envelope otherwise."""
+        return self._envelope
+
+    @property
+    def envelope_text(self) -> str:
+        """The whole envelope as JSON text (assembled on first read on a
+        packed load)."""
+        return self._envelope_text()
 
     def to_bytes(self) -> bytes:
         """This verified artifact as packed bytes (format v2).
@@ -196,13 +227,14 @@ class PargArtifact:
         """The whole envelope as JSON text. A packed artifact materializes
         it once, here (export, generation and the compatibility and
         recovery one-shots take the whole artifact)."""
-        if self.envelope_text is None:
+        if self._text is None:
             self._require_open()
-            self.envelope_text = self._native.packed_envelope_json(self._packed_handle, whole=True)
-            # From here the envelope is the whole tree, exactly as a JSON
-            # load holds it.
-            self.envelope = json.loads(self.envelope_text)
-        return self.envelope_text
+            text = self._native.packed_envelope_json(self._packed_handle, whole=True)
+            # Decode before publishing either: the whole tree, exactly as
+            # a JSON load holds it.
+            self._whole = json.loads(text)
+            self._text = text
+        return self._text
 
     def _prepared_entry(self, entry: str | None) -> int:
         """A packed artifact's entry as a prepared-grammar handle: the
@@ -219,14 +251,14 @@ class PargArtifact:
 
     @property
     def checksum(self) -> str | None:
-        return self.envelope.get("checksum")
+        return self._envelope.get("checksum")
 
     @property
     def semantics_hash(self) -> str | None:
         """The semantics hash (ruby#377): stable across re-bakes by a
         newer compiler when the grammar is unchanged. None on artifacts
         baked before the field existed."""
-        return self.envelope.get("semantics_hash")
+        return self._envelope.get("semantics_hash")
 
     @property
     def edition(self) -> int:
@@ -237,10 +269,10 @@ class PargArtifact:
         return self.edition_level
 
     def entry_names(self) -> list[str]:
-        return sorted(self.envelope.get("entries") or {})
+        return sorted(self._envelope.get("entries") or {})
 
     def _entry(self, entry: str | None) -> tuple[str, dict]:
-        entries = self.envelope.get("entries") or {}
+        entries = self._envelope.get("entries") or {}
         name = entry or self.default_entry
         if name is None or name not in entries:
             raise KeyError(f"unknown entry {name!r}")
@@ -256,11 +288,12 @@ class PargArtifact:
         """
         if self.is_packed:
             self._envelope_text()  # the bodies live outside the small envelope
-        name, resolved = self._entry(entry)
+        name, _ = self._entry(entry)
         cached = self._grammar_wire.get(name)
         if cached is not None:
             return cached
-        grammar = resolved.get("grammar")
+        tree = self._whole if self.is_packed else self._envelope
+        grammar = tree["entries"][name].get("grammar")
         if grammar is None:
             raise KeyError(f"entry {entry!r} has no portable grammar")
         wire = json.dumps(grammar, separators=(",", ":"), sort_keys=True)
@@ -362,7 +395,7 @@ class PargArtifact:
         failures: list[str] = []
         skipped: list[str] = []
         total = 0
-        for test in self.envelope.get("tests") or []:
+        for test in self._envelope.get("tests") or []:
             test_entry = test.get("entry") or name
             if test_entry != name:
                 continue

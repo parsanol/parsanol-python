@@ -39,6 +39,7 @@ def assert_same_reads(reference: PargArtifact, packed: PargArtifact) -> None:
     """Every read a consumer makes: the structure, and every embedded
     test case parsed through the artifact."""
     assert packed.is_packed and not reference.is_packed
+    assert packed.envelope == reference.envelope
     assert packed.checksum == reference.checksum
     assert packed.semantics_hash == reference.semantics_hash
     assert packed.edition == reference.edition
@@ -120,14 +121,22 @@ def test_the_whole_envelope_materializes_once_and_equals_the_json_tree():
     source = FIXTURES[0].parent / 'constrain_json.json'
     reference = load_json(source)
     packed = PargArtifact.from_bytes(PargArtifact.pack(source.read_text(encoding='utf-8')))
-    # Before any whole-tree read: the small envelope, the bodies still out.
-    assert 'grammar' not in packed.envelope['entries'][packed.default_entry]
-    assert packed.envelope_text is None
-    assert json.loads(packed._envelope_text()) == reference.envelope
+    # A load decodes the small envelope alone: the bodies stay in the
+    # file's blocks, and nothing has assembled the tree.
+    assert 'grammar' not in packed.small_envelope['entries'][packed.default_entry]
+    assert packed._whole is None
+    # The whole envelope reads exactly like the JSON load's, and assembles
+    # once: the same tree and the same text come back from then on.
     assert packed.envelope == reference.envelope
-    assert packed.envelope_text is not None
-    # Materialized once: the same text object comes back.
-    assert packed._envelope_text() is packed.envelope_text
+    assert 'grammar' in packed.envelope['entries'][packed.default_entry]
+    assert json.loads(packed.envelope_text) == reference.envelope
+    assert packed.envelope is packed.envelope
+    assert packed.envelope_text is packed.envelope_text
+    # The small view stays the small view.
+    assert 'grammar' not in packed.small_envelope['entries'][packed.default_entry]
+    assert packed.small_envelope is not packed.envelope
+    # A JSON load has one envelope, and it is both views.
+    assert reference.small_envelope is reference.envelope
 
 
 def test_an_unknown_entry_is_refused_before_the_engine():
@@ -140,7 +149,7 @@ def test_an_unknown_entry_is_refused_before_the_engine():
 def test_close_releases_the_handles_once_and_names_the_closed_state():
     packed = PargArtifact.from_bytes(
         PargArtifact.pack((Path(__file__).parent / 'fixtures' / 'packed' / 'atomic_skip.json').read_text(encoding='utf-8')))
-    case = next(c for c in packed.envelope['tests'] if c['kind'] == 'accept')
+    case = next(c for c in packed.small_envelope['tests'] if c['kind'] == 'accept')
     packed.parse(case['input'], case['entry'])
     packed.close()
     packed.close()
