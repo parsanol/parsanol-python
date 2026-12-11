@@ -19,24 +19,27 @@ set -eu
 cd "$(dirname "$0")/.."
 
 echo "vendor_engine: uname -m=$(uname -m)"
-if ! command -v cargo >/dev/null 2>&1; then
-  case "$(uname -m)" in
-    armv7l | armv8l)
-      # the armv7-musl rust std cannot produce cdylibs at all ("does
-      # not support these crate types" - and the rustup install script
-      # 404s on the triple anyway). Alpine's own rust package ships a
-      # dylib-capable rustc for armv7; edge carries one new enough for
-      # the engine's MSRV. No rustup anywhere in this container.
-      apk add -q rust cargo \
-        --repository http://dl-cdn.alpinelinux.org/alpine/edge/main \
-        --allow-untrusted
-      ;;
-    *)
+case "$(uname -m)" in
+  armv7l | armv8l)
+    # The armv7-musl rustup std cannot produce cdylibs at all ("does
+    # not support these crate types" — and the rustup install script
+    # 404s on the triple anyway). Alpine's own rust package ships a
+    # dylib-capable rustc for armv7; edge carries one new enough for
+    # the engine's MSRV. Force it for this lane REGARDLESS of what is
+    # on PATH: the quay image can be rebuilt in place and start
+    # shipping a rustup cargo, whose std cannot build the wheel.
+    apk add -q rust cargo \
+      --repository http://dl-cdn.alpinelinux.org/alpine/edge/main \
+      --allow-untrusted
+    export PATH="/usr/bin:$PATH"
+    ;;
+  *)
+    if ! command -v cargo >/dev/null 2>&1; then
       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-      ;;
-  esac
-  export PATH="$HOME/.cargo/bin:/usr/bin:$PATH"
-fi
+      export PATH="$HOME/.cargo/bin:/usr/bin:$PATH"
+    fi
+    ;;
+esac
 
 commit="$(cat parsanol-rs-version.txt)"
 mkdir -p tmp/engine
