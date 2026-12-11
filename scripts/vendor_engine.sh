@@ -23,14 +23,12 @@ case "$(uname -m)" in
   armv7l | armv8l)
     # The armv7-musl rustup std cannot produce cdylibs at all ("does
     # not support these crate types" — and the rustup install script
-    # 404s on the triple anyway). Alpine's own rust package ships a
-    # dylib-capable rustc for armv7; edge carries one new enough for
-    # the engine's MSRV. Force it for this lane REGARDLESS of what is
-    # on PATH: the quay image can be rebuilt in place and start
-    # shipping a rustup cargo, whose std cannot build the wheel.
-    apk add -q rust cargo \
-      --repository http://dl-cdn.alpinelinux.org/alpine/edge/main \
-      --allow-untrusted
+    # 404s on the triple anyway). Use the image's OWN Alpine rust —
+    # the pinned image's community repo carries a dylib-capable rustc
+    # for armv7 and is immutable, where the edge repo moves under us
+    # (edge's current rust refuses the cdylib again). No rustup in
+    # this container.
+    apk add -q rust cargo --allow-untrusted
     export PATH="/usr/bin:$PATH"
     ;;
   *)
