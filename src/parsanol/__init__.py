@@ -15,10 +15,13 @@ from .bindings_artifact import (
     bindings_envelope,
 )
 from .canonical import canonical_json, checksum_hex, ruby_json_float, verify_checksum
+from .canonical_gate import canonical_json as canonical_json_rfc8785, canonical_sha256
+from .writer import render_templates
 from ._ffi import (
     NativeContext,
     ParsanolError,
     NativeResourceError,
+    canonical_available,
     engine_version,
     export_available,
     load,
@@ -62,12 +65,16 @@ __all__ = [
     "NativeContext",
     "TestRun",
     "apply_bindings",
+    "canonical_available",
     "canonical_json",
+    "canonical_json_rfc8785",
+    "canonical_sha256",
     "canonical_value",
     "checksum_hex",
     "collect_captures",
     "engine_version",
     "load",
+    "render_templates",
     "ruby_json_float",
     "verify_checksum",
     "__version__",

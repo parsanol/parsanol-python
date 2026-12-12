@@ -261,6 +261,23 @@ class NativeContext:
     def mask_free(self, handle: int) -> None:
         mask_free(handle, context=self)
 
+    def parse_and_bind(self, envelope_json: str, entry: str | None, input_text: str) -> dict:
+        return parse_and_bind(envelope_json, entry, input_text, context=self)
+
+    # -- the canonical gate and the reverse writer (>= 1.8.1) -----------
+
+    def canonical_available(self) -> bool:
+        return canonical_available(context=self)
+
+    def canonical_json(self, value_json: str) -> str:
+        return canonical_json(value_json, context=self)
+
+    def canonical_sha256(self, value_json: str) -> str:
+        return canonical_sha256(value_json, context=self)
+
+    def render_templates(self, values_json: str, templates_json: str) -> str:
+        return render_templates(values_json, templates_json, context=self)
+
 
 def load() -> ctypes.CDLL:
     """Load the default engine once, preserving existing lookup behavior."""
@@ -396,6 +413,31 @@ def failure_wire_prepared(handle: int, input_text: str, *, context: NativeContex
     pointer = lib.parsanol_parg_error_prepared(ctypes.c_void_p(handle), input_text.encode("utf-8"))
     if not pointer:
         raise ParsanolError(_last_error(context=context) or "failure wire unavailable")
+    result = json.loads(_take_owned(pointer, context=context))
+    return result if isinstance(result, dict) else {}
+
+
+def parse_and_bind(envelope_json: str, entry: str | None, input_text: str, *,
+                   context: NativeContext | None = None) -> dict:
+    """Parse `input_text` against a checksum-verified artifact envelope and
+    apply the entry's bindings in one engine call: the bound attribute map.
+    Raises ParsanolError on a rejected input or an artifact/entry error,
+    carrying the engine's own diagnosis."""
+    lib = context.load() if context is not None else load()
+    if not hasattr(lib, "parsanol_parg_parse_and_bind"):
+        raise ParsanolError(
+            "the loaded libparsanol lacks parsanol_parg_parse_and_bind"
+        )
+    parse = lib.parsanol_parg_parse_and_bind
+    parse.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+    parse.restype = ctypes.c_void_p
+    pointer = parse(
+        envelope_json.encode("utf-8"),
+        (entry.encode("utf-8") if entry is not None else None),
+        input_text.encode("utf-8"),
+    )
+    if not pointer:
+        raise ParsanolError(_last_error(context=context) or "parse and bind unavailable")
     result = json.loads(_take_owned(pointer, context=context))
     return result if isinstance(result, dict) else {}
 
@@ -683,3 +725,81 @@ def mask_free(handle: int, *, context: NativeContext | None = None) -> None:
     free.argtypes = [ctypes.c_void_p]
     free.restype = None
     free(ctypes.c_void_p(handle))
+
+
+# The canonical gate and the reverse writer (engine >= 1.8.1): RFC 8785 and
+# the emission templates are the engine's, so no runtime ports either. A
+# value map crosses as JSON text in both directions.
+
+
+def canonical_available(*, context: NativeContext | None = None) -> bool:
+    """Whether the loaded cdylib exports the canonical-gate and
+    reverse-writer ABI (requires parsanol >= 1.8.1)."""
+    lib = context.load() if context is not None else load()
+    return hasattr(lib, "parsanol_parg_canonical_json")
+
+
+def canonical_json(value_json: str, *, context: NativeContext | None = None) -> str:
+    """The RFC 8785 (JCS) canonical JSON of one value tree, JSON text in
+    and canonical text out. NOT the artifact checksum's canonicalization
+    (`parsanol.canonical`): this one sorts keys by UTF-16 code unit and
+    spells floats the ECMAScript way. Raises ParsanolError when the text is
+    not one JSON value."""
+    lib = context.load() if context is not None else load()
+    if not hasattr(lib, "parsanol_parg_canonical_json"):
+        raise ParsanolError(
+            "the loaded libparsanol lacks parsanol_parg_canonical_json "
+            "(requires parsanol >= 1.8.1)"
+        )
+    canonical = lib.parsanol_parg_canonical_json
+    canonical.argtypes = [ctypes.c_char_p]
+    canonical.restype = ctypes.c_void_p
+    pointer = canonical(value_json.encode("utf-8"))
+    if not pointer:
+        raise ParsanolError(
+            _last_error(context=context) or "canonical JSON unavailable"
+        )
+    return _take_owned(pointer, context=context)
+
+
+def canonical_sha256(value_json: str, *, context: NativeContext | None = None) -> str:
+    """The lowercase hex sha256 of `canonical_json`: the canonical gate a
+    runtime checks its own value map against."""
+    lib = context.load() if context is not None else load()
+    if not hasattr(lib, "parsanol_parg_canonical_sha256"):
+        raise ParsanolError(
+            "the loaded libparsanol lacks parsanol_parg_canonical_sha256 "
+            "(requires parsanol >= 1.8.1)"
+        )
+    digest = lib.parsanol_parg_canonical_sha256
+    digest.argtypes = [ctypes.c_char_p]
+    digest.restype = ctypes.c_void_p
+    pointer = digest(value_json.encode("utf-8"))
+    if not pointer:
+        raise ParsanolError(
+            _last_error(context=context) or "canonical digest unavailable"
+        )
+    return _take_owned(pointer, context=context)
+
+
+def render_templates(values_json: str, templates_json: str, *,
+                     context: NativeContext | None = None) -> str:
+    """Render a value map through the emission templates keyed by its
+    attributes (both as JSON text), in the map's own order. Raises
+    ParsanolError when a value has no template or a template names a field
+    the captures do not carry: the writer never drops a value silently."""
+    lib = context.load() if context is not None else load()
+    if not hasattr(lib, "parsanol_parg_render_templates"):
+        raise ParsanolError(
+            "the loaded libparsanol lacks parsanol_parg_render_templates "
+            "(requires parsanol >= 1.8.1)"
+        )
+    render = lib.parsanol_parg_render_templates
+    render.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    render.restype = ctypes.c_void_p
+    pointer = render(values_json.encode("utf-8"), templates_json.encode("utf-8"))
+    if not pointer:
+        raise ParsanolError(
+            _last_error(context=context) or "render unavailable"
+        )
+    return _take_owned(pointer, context=context)
