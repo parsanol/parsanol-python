@@ -423,6 +423,52 @@ class PargArtifact:
         """
         return _ffi.generate_grammar(self._envelope_text(), variant, json.dumps(bound))
 
+    # -- bindings through the engine (rs#911) ----------------------------------
+
+    def parse_and_bind(self, input_text: str, entry: str | None = None) -> dict:
+        """Parse + apply the entry's bindings in ONE engine call — the
+        door lutaml's GrammarLens (and every consumer of the bound
+        attribute map) uses. The engine is the authority: group subtrees
+        pair position-aware (ruby#381), wire leaves are exact
+        (rs#915), and a BindError raises. Requires parsanol >= 1.8.1
+        (check bind_available()).
+        """
+        name, _resolved = self._entry(entry)
+        return self._native.parse_and_bind(self._envelope_text(), name, input_text)
+
+    def bind_available(self) -> bool:
+        """Whether the loaded engine exports the one-call parse+bind ABI."""
+        return hasattr(self._native.load(), "parsanol_parg_parse_and_bind")
+
+    # -- the canonical gate and the reverse writer (rs#915) ---------------------
+
+    def canonical_available(self) -> bool:
+        """Whether the loaded engine exports the RFC 8785 canonical gate
+        and the reverse writer."""
+        return _ffi.canonical_available()
+
+    def canonical_json(self, value) -> str:
+        """RFC 8785 (JCS) canonical JSON of a value tree — the engine's
+        own canonicalizer (UTF-16 key order, ECMAScript float
+        spelling). Requires parsanol >= 1.8.1."""
+        return _ffi.canonical_json(json.dumps(value, ensure_ascii=False))
+
+    def canonical_sha256(self, value) -> str:
+        """The lowercase hex sha256 of canonical_json(value) — the
+        cross-runtime identity every runtime reproduces for the same
+        value map."""
+        return _ffi.canonical_sha256(json.dumps(value, ensure_ascii=False))
+
+    def render_templates(self, values: dict, templates: dict) -> str:
+        """Render a value map through emission templates keyed by its
+        attributes, in the map's own order — the reverse writer. A
+        value with no template, or a template naming an absent field,
+        raises rather than dropping it."""
+        return _ffi.render_templates(
+            json.dumps(values, ensure_ascii=False),
+            json.dumps(templates, ensure_ascii=False),
+        )
+
     # -- embedded tests ------------------------------------------------------
 
     def run_tests(self, entry: str | None = None) -> TestRun:
