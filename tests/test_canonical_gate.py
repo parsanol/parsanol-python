@@ -248,3 +248,18 @@ def test_a_native_context_carries_the_same_doors(artifact: PargArtifact) -> None
         )
     finally:
         context.close()
+
+
+def test_pure_python_bindings_bind_group_subtrees_with_a_value_capture():
+    """The Rust parity fix (parsanol-rs#915), Python side: a group whose
+    subtree holds a capture named `value` (INI settings) must traverse —
+    the leaf test is the full wire-leaf key set, not a `value` key.
+    Repro: the pure-Python apply_bindings path bound empty elements and
+    failed the artifact's own example tests."""
+    artifact = PargArtifact(FIXTURE.read_text(encoding="utf-8"))
+    from parsanol import apply_bindings
+    bound = apply_bindings(artifact, "main", artifact.parse(INI_INPUT, "main"))
+    assert bound == INI_VALUES
+    run = artifact.run_tests()
+    assert run.total == 4
+    assert run.failures == []

@@ -22,9 +22,23 @@ class BindingsError(Exception):
     pass
 
 
+LEAF_KEYS = ("value", "line", "column", "offset", "length")
+
+
 def is_leaf(value: Any) -> bool:
-    """Capture leaves arrive as {value, line, column, offset, length}."""
-    return isinstance(value, dict) and "value" in value
+    """Capture leaves arrive as {value, line, column, offset, length}.
+
+    A subtree carrying ONLY leaf keys is a leaf; a group with any other
+    key is traversed even when one of its captures is named `value`
+    (the Rust parity fix, parsanol-rs#915 — reading INI's
+    `{key: <leaf>, value: <leaf>}` setting instances as leaves dropped
+    their captures and bound empty elements).
+    """
+    return (
+        isinstance(value, dict)
+        and "value" in value
+        and all(key in LEAF_KEYS for key in value)
+    )
 
 
 def leaf_scalar(value: Any) -> Any:
@@ -236,8 +250,6 @@ class Bindings:
                         queue.append(value)
             elif isinstance(node, list):
                 queue.extend(node)
-        if isinstance(shape, list) and any(isinstance(item, dict) for item in shape):
-            return shape
         return None
 
     def _assign_array(
