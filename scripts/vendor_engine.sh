@@ -80,13 +80,11 @@ case "$os" in
         out="tmp/engine/target/i686-unknown-linux-gnu/release/libparsanol.so"
         ;;
       armv7l | armv8l)
-        # apk's rust targets the native armv7-musl directly and ships
-        # no rustup - a target add is both unneeded and impossible
-        if command -v rustup >/dev/null 2>&1; then
-          rustup target add armv7-unknown-linux-musleabihf
-        fi
-        build "--target armv7-unknown-linux-musleabihf"
-        out="tmp/engine/target/armv7-unknown-linux-musleabihf/release/libparsanol.so"
+        # Alpine's packaged rustc uses host triple armv7-alpine-linux-musleabihf
+        # (dynamic_linking=true). Forcing --target armv7-unknown-linux-musleabihf
+        # selects upstream's static-only target spec and rejects cdylib.
+        rustc -vV
+        build
         ;;
       ppc64le)
         rustup target add powerpc64le-unknown-linux-gnu
