@@ -263,3 +263,30 @@ def test_pure_python_bindings_bind_group_subtrees_with_a_value_capture():
     run = artifact.run_tests()
     assert run.total == 4
     assert run.failures == []
+
+
+def test_artifact_parse_and_bind_binds_in_one_engine_call():
+    """The public artifact door (rs#911): parse + bind in one engine
+    call — the same bound map the pure-Python layer computes, through
+    the engine's own pairing."""
+    artifact = PargArtifact(FIXTURE.read_text(encoding="utf-8"))
+    if not artifact.bind_available():
+        pytest.skip("the loaded libparsanol lacks parse_and_bind")
+    bound = artifact.parse_and_bind(INI_INPUT, "main")
+    assert bound == INI_VALUES
+
+
+def test_artifact_canonical_and_writer_doors():
+    """The artifact-level canonical gate and reverse writer (rs#915)."""
+    artifact = PargArtifact(FIXTURE.read_text(encoding="utf-8"))
+    if not artifact.canonical_available():
+        pytest.skip("the loaded libparsanol lacks the canonical doors")
+    bound = artifact.parse_and_bind(INI_INPUT, "main")
+    assert artifact.canonical_json(bound) == INI_CANONICAL_JSON
+    assert artifact.canonical_sha256(bound) == INI_CANONICAL_SHA256
+    rendered = artifact.render_templates(
+        bound, {"sections": "[{name}]\n", "settings": "{key} = {value}\n"}
+    )
+    assert rendered == INI_CANONICAL_PUT
+    again = artifact.parse_and_bind(rendered, "main")
+    assert artifact.canonical_sha256(again) == INI_CANONICAL_SHA256
